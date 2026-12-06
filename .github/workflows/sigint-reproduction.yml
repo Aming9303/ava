@@ -1,0 +1,33 @@
+name: Isolated SIGINT reproduction
+on:
+  push:
+    branches: [ci/sigint-reproduction-3509]
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [15d27af, 9ea5e5e]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: pnpm/setup@v3
+        with:
+          runtime: node@^22.20
+          cache: false
+          require-lockfile: true
+      - name: Repeat the unchanged SIGINT regression
+        shell: bash
+        run: |
+          node --version
+          git rev-parse HEAD
+          for attempt in 1 2 3; do
+            echo "Attempt ${attempt}"
+            pnpm exec test-ava test/reporter-plugins/cli.js --match='SIGINT shortens a flush after fail-fast'
+          done
