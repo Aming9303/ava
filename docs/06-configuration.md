@@ -49,8 +49,7 @@ Arguments passed to the CLI will always take precedence over the CLI options con
 - `concurrency`: max number of test files running at the same time (default: CPU cores)
 - `workerThreads`: use worker threads to run tests (enabled by default). If `false`, tests will run in child processes
 - `failFast`: stop running further tests once a test fails
-- `randomize`: opt in to randomized test start order within each file. Defaults to `false`. A seed is generated and reported when none is configured.
-- `seed`: a non-empty string of letters, digits, underscores, dots or hyphens. Providing a seed enables randomization and replays that order. Also available as `--randomize` and `--seed=<value>` on the command line. Explicit `test.serial()` declarations and hooks retain their order; `--serial` executes ordinary tests one at a time in seeded order. File scheduling is unchanged. The seed reproduces start order, not asynchronous completion or external timing. Filtering tests retains the relative seeded order; the same seed is retained across watch reruns.
+- `randomize`: opt in to randomized file and test start order. Defaults to `false`. Also available as `--randomize`. A seed is generated and reported when none is supplied. Use the CLI-only `--seed=<value>` option to replay an order and enable randomization; `seed` is not accepted in configuration. Seeds contain letters, digits, underscores, dots or hyphens. Files are assigned to shards before their order is randomized within each shard. File ordering ignores the failing-test cache and uses project-relative paths, so moving the checkout does not change it. Explicit `test.serial()` declarations and hooks retain their order; `--serial` executes ordinary tests one at a time in seeded order. A seed reproduces start order for the same shard and selection, not completion timing or interleaving between workers. Filtering tests retains the relative seeded order. Watch mode generates a seed once and retains it across automatic reruns; an explicit seed is also retained.
 - `failWithoutAssertions`: if `false`, does not fail a test if it doesn't run [assertions](./03-assertions.md)
 - `environmentVariables`: specifies environment variables to be made available to the tests. The environment variables defined here override the ones from `process.env`
 - `serial`: if `true`, prevents parallel execution of tests within a file
@@ -61,6 +60,7 @@ Arguments passed to the CLI will always take precedence over the CLI options con
 - `require`: [extra modules to load before test files](#requiring-extra-modules)
 - `timeout`: Timeouts in AVA behave differently than in other test frameworks. AVA resets a timer after each test, forcing tests to quit if no new test results were received within the specified timeout. This can be used to handle stalled tests. See our [timeout documentation](./07-test-timeouts.md) for more options.
 - `nodeArguments`: Configure Node.js arguments used to launch worker processes.
+- `explicitlyForwardNodeArguments`: if `false`, [arguments passed to `node`](#forwarding-arguments-passed-to-node) when starting AVA are not forwarded to workers (default: true). This option will be removed in the next major release
 - `sortTestFiles`: A comparator function to sort test files with. Available only when using a `ava.config.*` file. See an example use case [here](recipes/splitting-tests-ci.md).
 - `utilizeParallelBuilds`: If `false`, disable [parallel builds](/docs/recipes/splitting-tests-ci.md) (default: true)
 
@@ -275,7 +275,27 @@ The `nodeArguments` configuration may be used to specify additional arguments fo
 
 [CLI]: ./05-command-line.md
 
+## Forwarding arguments passed to `node`
+
+By default, arguments passed to the `node` binary when starting AVA (`process.execArgv`) are explicitly forwarded to the workers. Worker threads reject certain arguments, such as `--title` and `--max-old-space-size`, so forwarding them causes an `ERR_WORKER_INVALID_EXEC_ARGV` error.
+
+In a config file or `package.json`, set `explicitlyForwardNodeArguments` to `false` to stop forwarding them. Only `nodeArguments` and `--node-arguments` are then passed to the workers (along with arguments AVA adds itself). Arguments you provide this way are still validated by Node.js, and may still cause that error.
+
+```js
+export default {
+	explicitlyForwardNodeArguments: false
+}
+```
+
+This also applies to worker processes. Be aware that Node.js no longer applies arguments such as `--import`, `--require` and `--experimental-vm-modules` to the workers when you set this to `false`.
+
+In a config file you can access `process.execArgv` yourself and compute `nodeArguments` from it, if you want to forward only some of the arguments. See [replacing the filter](#replacing-the-filter) for an example.
+
+**This option is temporary.** In the next major release AVA will stop forwarding `process.execArgv` and the option will be removed.
+
 ## Node arguments filter for worker threads
+
+**This option is deprecated** and will be removed in the next major release. Set `explicitlyForwardNodeArguments` to `false` and compute `nodeArguments` instead, as described below.
 
 In a config file only, `filterNodeArgumentsForWorkerThreads` may provide a function used for filtering `nodeArguments` sent to worker threads. This enables excluding arguments that throw if sent to a thread. The filter is ignored by worker processes.
 
@@ -290,3 +310,24 @@ export default {
 	filterNodeArgumentsForWorkerThreads: argument => !processOnly.has(argument)
 }
 ```
+
+### Replacing the filter
+
+In a config file, set `explicitlyForwardNodeArguments` to `false` and compute `nodeArguments` yourself. `process.execArgv` contains the arguments passed to the `node` binary when starting AVA, so you can filter it and add other arguments. This lets you decide exactly which arguments reach the workers.
+
+`ava.config.js`:
+```js
+import process from 'node:process';
+
+const processOnly = new Set([
+	'--allow-natives-syntax',
+	'--expose-gc'
+]);
+
+export default {
+	explicitlyForwardNodeArguments: false,
+	nodeArguments: process.execArgv.filter(argument => !processOnly.has(argument))
+}
+```
+
+Unlike `filterNodeArgumentsForWorkerThreads`, this also applies to worker processes. Arguments passed using `--node-arguments` are not filtered.

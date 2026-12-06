@@ -1,14 +1,66 @@
 import {readFile, rm} from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import {fileURLToPath} from 'node:url';
 
 import {test} from 'tap';
 
-import {normalizeSeed} from '../lib/random-order.js';
+import Api from '../lib/api.js';
+import normalizeExtensions from '../lib/extensions.js';
+import {normalizeGlobs} from '../lib/globs.js';
+import {normalizeSeed, randomizeFiles} from '../lib/random-order.js';
 import Runner from '../lib/runner.js';
+import scheduler from '../lib/scheduler.js';
 import {set as setOptions} from '../lib/worker/options.js';
 
 import {execCli} from './helper/cli.js';
 
 setOptions({});
+
+test('API assigns shards before seeded file ordering', async t => {
+	const {failingTestsFirst} = scheduler;
+	scheduler.failingTestsFirst = () => {
+		throw new Error('Seeded runs must not consult the failing-test cache');
+	};
+
+	t.teardown(() => {
+		scheduler.failingTestsFirst = failingTestsFirst;
+	});
+	const projectDir = fileURLToPath(new URL('fixture/random-order/', import.meta.url));
+	const files = ['shard-a.js', 'shard-b.js', 'shard-c.js', 'shard-d.js'].map(file => path.resolve(projectDir, file));
+	const extensions = normalizeExtensions(undefined, []);
+	const orders = [];
+	for (const seed of ['first', 'second']) {
+		for (const currentIndex of [0, 1]) {
+			const api = new Api({
+				projectDir, seed, extensions, concurrency: 1, cacheEnabled: false,
+				chalkOptions: {level: 0}, experiments: {}, nodeArguments: [],
+				globs: normalizeGlobs({files: ['shard-*.js'], extensions, providers: []}),
+				parallelRuns: {currentIndex, totalRuns: 2},
+			});
+			api.on('run', ({data: plan}) => {
+				orders.push(plan.files);
+			});
+			const result = await api.run({files: files.toReversed()}); // eslint-disable-line no-await-in-loop
+			t.equal(result.stats.failedTests, 0);
+			t.same(orders.at(-1), randomizeFiles(files.slice(currentIndex * 2, (currentIndex * 2) + 2), seed, projectDir));
+		}
+	}
+
+	const compare = (a, b) => a.localeCompare(b);
+	t.same(orders[0].toSorted(compare), orders[2].toSorted(compare));
+	t.same(orders[1].toSorted(compare), orders[3].toSorted(compare));
+});
+
+test('file ordering is independent of checkout location and discovery order', t => {
+	const names = ['a.js', 'nested/b.js', 'c.js', 'd.js', 'e.js', 'f.js'];
+	const order = (root, files, seed = 'first') => randomizeFiles(files.map(file => path.resolve(root, file)), seed, path.resolve(root)).map(file => path.relative(path.resolve(root), file));
+	t.same(order('first-checkout', names), order('second-checkout', names.toReversed()));
+	t.notSame(order('first-checkout', names), order('first-checkout', names, 'second'));
+	const files = names.map(file => path.resolve(file));
+	t.equal(randomizeFiles(files, undefined, process.cwd()), files);
+	t.end();
+});
 
 async function run(options = {}) {
 	const order = [];
@@ -72,6 +124,12 @@ const cli = (args, file = 'test.js', env = {}) => new Promise(resolve => {
 			error, stdout, stderr, order: `${stdout}\n${stderr}`.matchAll(/ORDER:([^\n\r]+)/gu).map(match => match[1]).toArray(),
 		});
 	});
+});
+
+test('seed is rejected in AVA configuration', async t => {
+	const result = await cli(['--config=seed.config.js']);
+	t.ok(result.error);
+	t.match(`${result.stdout}${result.stderr}`, /seed option is CLI-only/u);
 });
 
 test('CLI replay works in threads and processes, including TAP output', async t => {
