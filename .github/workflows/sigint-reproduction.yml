@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        revision: [15d27af, 9ea5e5e]
+        revision: [15d27afbc7ec93d80d88fc1514f75ef0b7c7b256, 9ea5e5e18d75009dcd5e04e676baac2d4bd457d0]
     steps:
       - uses: actions/checkout@v7
         with:
